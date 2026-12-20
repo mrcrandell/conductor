@@ -1,0 +1,88 @@
+name: Build and publish Home Assistant card
+
+on:
+  push:
+    branches: ['**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 11.13.0
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm type-check
+      - run: pnpm build:home-assistant
+      - uses: actions/upload-artifact@v6
+        with:
+          name: conductor-home-assistant
+          path: |
+            dist-home-assistant/conductor-card.js
+            dist-home-assistant/conductor-card.css
+          if-no-files-found: error
+
+  publish:
+    if: github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    concurrency:
+      group: home-assistant-config-conductor
+      queue: max
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+          path: conductor-source
+          persist-credentials: false
+      - name: Check whether this build is current
+        id: current
+        working-directory: conductor-source
+        run: |
+          if [ "$(git rev-parse HEAD)" = "$GITHUB_SHA" ]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "A newer commit is on Conductor main. Skipping this build."
+          fi
+      - uses: actions/download-artifact@v7
+        if: steps.current.outputs.publish == 'true'
+        with:
+          name: conductor-home-assistant
+          path: card-build
+      - uses: actions/checkout@v6
+        if: steps.current.outputs.publish == 'true'
+        with:
+          repository: mrcrandell/home-assistant-config
+          ref: main
+          token: ${{ secrets.HA_CONFIG_PUSH_TOKEN }}
+          path: home-assistant-config
+      - name: Commit and push the card assets
+        if: steps.current.outputs.publish == 'true'
+        working-directory: home-assistant-config
+        shell: bash
+        run: |
+          install -m 644 ../card-build/conductor-card.js www/conductor/conductor-card.js
+          install -m 644 ../card-build/conductor-card.css www/conductor/conductor-card.css
+          git add -- www/conductor/conductor-card.js www/conductor/conductor-card.css
+          if git diff --cached --quiet; then
+            echo "The card assets already match this build." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          git -c user.name='github-actions[bot]' \
+              -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              commit -m "Update Conductor card from ${GITHUB_SHA:0:12}" \
+                     -m "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$GITHUB_SHA"
+          git push origin HEAD:main
+          printf 'After pulling on Home Assistant, set the resource URL to `/local/conductor/conductor-card.js?v=%s`.\n' \
+            "${GITHUB_SHA:0:12}" >> "$GITHUB_STEP_SUMMARY"

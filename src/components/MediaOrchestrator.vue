@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref, computed } from 'vue'
-import { useHAConnection } from '@/services/haService'
+import { useHomeAssistant } from '@/services/haContext'
 import { subscribeEntities, type HassEntities, type HassEntity } from 'home-assistant-js-websocket'
 import MediaPlayerTile from '@/components/MediaPlayerTile.vue'
 import UnifiedTvTile from '@/components/UnifiedTvTile.vue'
+
+const { connect } = useHomeAssistant()
 
 type AreaRegistryEntry = {
   area_id: string
@@ -40,13 +42,16 @@ type RoomSection = {
 
 const TV_KEYWORDS = ['apple_tv', 'tv', 'chromecast', 'roku', 'shield', 'fire_tv']
 const AUDIO_KEYWORDS = ['sonos', 'speaker', 'soundbar', 'receiver', 'beam', 'arc', 'move']
+const bedroomClockId = 'media_player.bedroom_clock'
 const MEDIA_LABEL_ID = 'conductor_media'
 
 const entities = ref<HassEntities | null>(null)
+const bedroomClock = computed(() => entities.value?.[bedroomClockId])
 const areas = ref<AreaRegistryEntry[]>([])
 const devices = ref<DeviceRegistryEntry[]>([])
 const entityRegistry = ref<EntityRegistryEntry[]>([])
 const activeView = ref('all')
+let mounted = true
 let unsubscribe: (() => void) | null = null
 
 const getAreaKey = (areaId: string | null | undefined) => areaId || 'unassigned'
@@ -70,7 +75,12 @@ const isAudioLike = (entity: HassEntity) => {
 
 onMounted(async () => {
   try {
-    const connection = await useHAConnection()
+    const connection = await connect()
+
+    if (!mounted) return
+    unsubscribe = subscribeEntities(connection, (latestEntities) => {
+      entities.value = latestEntities
+    })
 
     const [areaRegistry, deviceRegistry, entityRegistryList] = await Promise.all([
       connection.sendMessagePromise({ type: 'config/area_registry/list' }),
@@ -81,17 +91,14 @@ onMounted(async () => {
     areas.value = (areaRegistry as AreaRegistryEntry[]) || []
     devices.value = (deviceRegistry as DeviceRegistryEntry[]) || []
     entityRegistry.value = (entityRegistryList as EntityRegistryEntry[]) || []
-
-    unsubscribe = subscribeEntities(connection, (latestEntities) => {
-      entities.value = latestEntities
-    })
   } catch (error) {
     console.error('Failed to initialize HA connection:', error)
   }
 })
 
 onUnmounted(() => {
-  if (unsubscribe) unsubscribe()
+  mounted = false
+  unsubscribe?.()
 })
 
 const deviceAreaById = computed(() => {
@@ -318,7 +325,13 @@ const activeSections = computed(() => {
 })
 
 const hasAnyMedia = computed(() => {
-  return activeSections.value.some((section) => section.unified || section.players.length > 0)
+  return activeSections.value.some(
+    (section) =>
+      section.unified ||
+      section.players.some(
+        (player) => player.id !== bedroomClockId || player.groupMembers.length > 0,
+      ),
+  )
 })
 
 const setActiveView = (viewKey: string) => {
@@ -328,7 +341,10 @@ const setActiveView = (viewKey: string) => {
 
 <template>
   <div class="media-orchestrator-root">
-    <div class="media-orchestrator-header">
+    <MediaPlayerTile v-if="bedroomClock" :entity="bedroomClock" :entity-id="bedroomClockId" />
+    <p v-else-if="entities">Bedroom Clock was not found.</p>
+    <slot />
+    <div v-if="roomSections.length" class="media-orchestrator-header">
       <h2 class="home-view-zones-title">Active Zones</h2>
 
       <div class="media-orchestrator-view-selector">
@@ -363,7 +379,9 @@ const setActiveView = (viewKey: string) => {
 
         <div v-if="section.players.length > 0" class="home-view-player-grid">
           <MediaPlayerTile
-            v-for="player in section.players"
+            v-for="player in section.players.filter(
+              (item) => item.id !== bedroomClockId || item.groupMembers.length > 0,
+            )"
             :key="player.id"
             :entity-id="player.id"
             :entity="player.data"
@@ -373,7 +391,7 @@ const setActiveView = (viewKey: string) => {
       </div>
     </div>
 
-    <div v-else class="media-orchestrator-empty">No media players found.</div>
+    <div v-else-if="!entities" class="media-orchestrator-empty">Waiting for Home Assistant…</div>
   </div>
 </template>
 
@@ -401,10 +419,10 @@ const setActiveView = (viewKey: string) => {
 }
 
 .media-orchestrator-view-btn {
-  border: 1px solid rgb(51 65 85);
+  border: 1px solid var(--border);
   border-radius: 9999px;
-  background-color: rgb(15 23 42);
-  color: rgb(148 163 184);
+  background-color: var(--panel);
+  color: var(--warm-gray);
   padding: 0.45rem 0.75rem;
   font-size: 0.75rem;
   line-height: 1rem;
@@ -417,22 +435,22 @@ const setActiveView = (viewKey: string) => {
 }
 
 .media-orchestrator-view-btn:hover {
-  border-color: rgb(71 85 105);
-  background-color: rgb(30 41 59);
-  color: rgb(226 232 240);
+  border-color: var(--border);
+  background-color: var(--caviar);
+  color: var(--cream);
 }
 
 .media-orchestrator-view-btn.is-active {
-  border-color: rgb(30 64 175);
-  background-color: rgb(30 58 138);
-  color: rgb(255 255 255);
+  border-color: var(--sage);
+  background-color: var(--sage);
+  color: var(--ink);
 }
 
 .home-view-zones-title {
-  font-size: 1.125rem;
+  font-size: 1.5rem;
   line-height: 1.75rem;
-  font-weight: 600;
-  color: rgb(203 213 225);
+  font-weight: 700;
+  color: var(--warm-gray);
 }
 
 .media-orchestrator-stage {
@@ -451,7 +469,7 @@ const setActiveView = (viewKey: string) => {
   font-weight: 700;
   letter-spacing: 0.06em;
   text-transform: uppercase;
-  color: rgb(100 116 139);
+  color: var(--warm-gray);
 }
 
 .home-view-player-grid {
@@ -463,6 +481,6 @@ const setActiveView = (viewKey: string) => {
 .media-orchestrator-empty {
   font-size: 0.875rem;
   line-height: 1.25rem;
-  color: rgb(100 116 139);
+  color: var(--warm-gray);
 }
 </style>

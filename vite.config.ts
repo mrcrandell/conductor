@@ -5,8 +5,22 @@ import vue from '@vitejs/plugin-vue'
 import vueDevTools from 'vite-plugin-vue-devtools'
 
 // https://vite.dev/config/
-export default defineConfig({
-  plugins: [vue(), vueDevTools()],
+export default defineConfig(({ mode }) => ({
+  plugins: mode === 'home-assistant' ? [vue()] : [vue(), vueDevTools()],
+  // Vite library builds otherwise preserve this Node global in Vue's runtime.
+  define: mode === 'home-assistant' ? { 'process.env.NODE_ENV': JSON.stringify('production') } : {},
+  build:
+    mode === 'home-assistant'
+      ? {
+          outDir: 'dist-home-assistant',
+          lib: {
+            entry: 'src/homeAssistantCard.ts',
+            formats: ['es'],
+            fileName: 'conductor-card',
+            cssFileName: 'conductor-card',
+          },
+        }
+      : undefined,
   css: {
     preprocessorOptions: {
       scss: {
@@ -23,4 +37,4 @@ export default defineConfig({
       '@': fileURLToPath(new URL('./src', import.meta.url)),
     },
   },
-})
+}))

@@ -2,7 +2,11 @@
 import { computed } from 'vue'
 import { callService } from 'home-assistant-js-websocket'
 import type { HassEntity } from 'home-assistant-js-websocket'
-import { useHAConnection } from '@/services/haService'
+import MediaArtwork from './MediaArtwork.vue'
+import MediaPlayback from './MediaPlayback.vue'
+import { useHomeAssistant } from '@/services/haContext'
+
+const { connect } = useHomeAssistant()
 
 const props = defineProps<{
   entity: HassEntity
@@ -20,31 +24,14 @@ const isPlaying = computed(() => {
   return props.entity.state === 'playing'
 })
 
-// Build a full image URL for album/media art if Home Assistant provides one
-// Note: We point this to your HA_URL environment variable to grab the asset safely
-const artworkUrl = computed(() => {
-  const artPath = props.entity.attributes.entity_picture
-  if (!artPath) return null
-
-  const baseUrl = import.meta.env.VITE_HA_URL || 'http://chaos.local:8123'
-
-  // Resolve relative HA media paths against HA base URL, but keep absolute URLs unchanged.
-  try {
-    return new URL(artPath, baseUrl).toString()
-  } catch {
-    return artPath
-  }
-})
-
 const resolvedGroupMembers = computed(() => props.groupMembers || [])
 
 const groupSpeakerRows = computed(() => {
   return [props.entity, ...resolvedGroupMembers.value]
 })
 
-const isVolumeBusy = computed(() => {
-  return props.entity.state === 'unavailable'
-})
+const canSetVolume = (speaker: HassEntity) =>
+  speaker.state !== 'unavailable' && typeof speaker.attributes.volume_level === 'number'
 
 const groupLabel = computed(() => {
   if (!resolvedGroupMembers.value.length) return null
@@ -57,7 +44,7 @@ const adjustSpeakerVolume = async (
   direction: 'up' | 'down',
 ) => {
   try {
-    const connection = await useHAConnection()
+    const connection = await connect()
     const step = 0.05
     let newLevel = direction === 'up' ? currentLevel + step : currentLevel - step
     newLevel = Math.max(0, Math.min(1, newLevel))
@@ -73,7 +60,7 @@ const adjustSpeakerVolume = async (
 
 const unjoinSpeaker = async (targetEntityId: string) => {
   try {
-    const connection = await useHAConnection()
+    const connection = await connect()
     await callService(connection, 'media_player', 'unjoin', {
       entity_id: targetEntityId,
     })
@@ -87,37 +74,32 @@ const unjoinSpeaker = async (targetEntityId: string) => {
   <div class="media-player-tile" :class="{ 'is-playing': isPlaying }">
     <div v-if="groupLabel" class="media-player-group-badge">Grouped Zone: {{ groupLabel }}</div>
 
-    <!-- Background blurred album art for a gorgeous native UI feel -->
-    <div
-      v-if="artworkUrl && isPlaying"
-      class="media-player-tile-backdrop"
-      :style="{ backgroundImage: `url(${artworkUrl})` }"
-    ></div>
-
     <div class="media-player-tile-content">
-      <!-- Album/Media Art Thumbnail -->
-      <div class="media-player-artwork-container">
-        <img v-if="artworkUrl" :src="artworkUrl" alt="Media Art" class="media-player-artwork-img" />
-        <!-- Fallback icon based on entity type -->
-        <span v-else class="media-player-artwork-fallback">
-          {{ entityId.includes('apple_tv') ? '📺' : '🎵' }}
-        </span>
-      </div>
+      <MediaArtwork
+        :picture="entity.attributes.entity_picture"
+        :video="entityId.includes('apple_tv')"
+      />
 
       <!-- Track Information -->
       <div class="media-player-meta-details">
         <h3 class="media-player-label">{{ displayName }}</h3>
 
-        <div v-if="isPlaying" class="media-player-now-playing">
+        <div
+          v-if="
+            ['playing', 'paused', 'buffering'].includes(entity.state) &&
+            entity.attributes.media_title
+          "
+          class="media-player-now-playing"
+        >
           <p class="media-player-track-title">
-            {{ entity.attributes.media_title || 'Unknown Track' }}
+            {{ entity.attributes.media_title }}
           </p>
-          <p class="media-player-track-artist">
-            {{ entity.attributes.media_artist || 'Unknown Artist' }}
+          <p v-if="entity.attributes.media_artist" class="media-player-track-artist">
+            {{ entity.attributes.media_artist }}
           </p>
         </div>
 
-        <div v-else class="media-player-state-row">
+        <div class="media-player-state-row">
           <span class="media-player-state-dot"></span>
           <span class="media-player-state-text">
             {{ entity.state }}
@@ -126,7 +108,12 @@ const unjoinSpeaker = async (targetEntityId: string) => {
       </div>
     </div>
 
-    <div v-if="resolvedGroupMembers.length > 0" class="media-player-group-panel">
+    <MediaPlayback :key="entity.entity_id" :entity="entity" />
+
+    <div
+      v-if="resolvedGroupMembers.length > 0 || canSetVolume(entity)"
+      class="media-player-group-panel"
+    >
       <div
         v-for="speaker in groupSpeakerRows"
         :key="speaker.entity_id"
@@ -136,7 +123,10 @@ const unjoinSpeaker = async (targetEntityId: string) => {
           <span class="media-player-group-speaker-name">
             {{ speaker.attributes.friendly_name || speaker.entity_id }}
           </span>
-          <span class="media-player-group-speaker-volume">
+          <span
+            v-if="typeof speaker.attributes.volume_level === 'number'"
+            class="media-player-group-speaker-volume"
+          >
             {{ Math.round((speaker.attributes.volume_level || 0) * 100) }}%
           </span>
         </div>
@@ -144,7 +134,7 @@ const unjoinSpeaker = async (targetEntityId: string) => {
         <div class="media-player-group-controls">
           <button
             class="media-player-group-btn"
-            :disabled="isVolumeBusy"
+            :disabled="!canSetVolume(speaker)"
             @click="
               adjustSpeakerVolume(speaker.entity_id, speaker.attributes.volume_level || 0, 'down')
             "
@@ -154,7 +144,7 @@ const unjoinSpeaker = async (targetEntityId: string) => {
           </button>
           <button
             class="media-player-group-btn"
-            :disabled="isVolumeBusy"
+            :disabled="!canSetVolume(speaker)"
             @click="
               adjustSpeakerVolume(speaker.entity_id, speaker.attributes.volume_level || 0, 'up')
             "
@@ -180,11 +170,11 @@ const unjoinSpeaker = async (targetEntityId: string) => {
 .media-player-tile {
   position: relative;
   overflow: hidden;
-  border-radius: 1rem;
-  border: 1px solid rgb(30 41 59);
-  background-color: rgb(15 23 42);
+  border-radius: 0.5rem;
+  border: 1px solid var(--border);
+  background: linear-gradient(150deg, var(--caviar), var(--panel));
   padding: 1rem;
-  color: rgb(255 255 255);
+  color: var(--cream);
   box-shadow:
     0 4px 6px -1px rgb(0 0 0 / 0.1),
     0 2px 4px -2px rgb(0 0 0 / 0.1);
@@ -192,27 +182,15 @@ const unjoinSpeaker = async (targetEntityId: string) => {
 }
 
 .media-player-tile.is-playing {
-  transform: scale(1.01);
   box-shadow:
-    0 0 0 2px rgb(99 102 241),
+    0 0 0 2px var(--sage),
     0 4px 6px -1px rgb(0 0 0 / 0.1),
     0 2px 4px -2px rgb(0 0 0 / 0.1);
 }
 
-.media-player-tile-backdrop {
-  pointer-events: none;
-  position: absolute;
-  inset: 0;
-  transform: scale(1.1);
-  background-size: cover;
-  background-position: center;
-  opacity: 0.2;
-  filter: blur(12px);
-}
-
 .media-player-tile-content {
   position: relative;
-  z-index: 10;
+  z-index: 1;
   display: flex;
   align-items: center;
   gap: 1rem;
@@ -220,41 +198,17 @@ const unjoinSpeaker = async (targetEntityId: string) => {
 
 .media-player-group-badge {
   position: relative;
-  z-index: 10;
+  z-index: 1;
   margin-bottom: 0.625rem;
   display: inline-flex;
   border-radius: 9999px;
-  border: 1px solid rgb(30 64 175 / 0.9);
-  background-color: rgb(30 58 138 / 0.25);
+  border: 1px solid var(--border);
+  background-color: var(--panel);
   padding: 0.2rem 0.625rem;
   font-size: 0.75rem;
   line-height: 1rem;
   font-weight: 600;
-  color: rgb(191 219 254);
-}
-
-.media-player-artwork-container {
-  display: flex;
-  height: 4rem;
-  width: 4rem;
-  flex-shrink: 0;
-  align-items: center;
-  justify-content: center;
-  overflow: hidden;
-  border-radius: 0.5rem;
-  border: 1px solid rgb(51 65 85);
-  background-color: rgb(30 41 59);
-}
-
-.media-player-artwork-img {
-  height: 100%;
-  width: 100%;
-  object-fit: cover;
-}
-
-.media-player-artwork-fallback {
-  font-size: 1.25rem;
-  line-height: 1.75rem;
+  color: var(--cream);
 }
 
 .media-player-meta-details {
@@ -266,12 +220,8 @@ const unjoinSpeaker = async (targetEntityId: string) => {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 0.875rem;
-  line-height: 1.25rem;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: rgb(148 163 184);
+  font: 700 1.375rem/1.1 var(--heading-font);
+  color: var(--cream);
 }
 
 .media-player-now-playing {
@@ -285,7 +235,7 @@ const unjoinSpeaker = async (targetEntityId: string) => {
   font-size: 1rem;
   line-height: 1.5rem;
   font-weight: 700;
-  color: rgb(255 255 255);
+  color: var(--cream);
 }
 
 .media-player-track-artist {
@@ -294,7 +244,7 @@ const unjoinSpeaker = async (targetEntityId: string) => {
   white-space: nowrap;
   font-size: 0.875rem;
   line-height: 1.25rem;
-  color: rgb(203 213 225);
+  color: var(--warm-gray);
 }
 
 .media-player-state-row {
@@ -308,7 +258,7 @@ const unjoinSpeaker = async (targetEntityId: string) => {
   height: 0.625rem;
   width: 0.625rem;
   border-radius: 9999px;
-  background-color: rgb(71 85 105);
+  background-color: var(--divider);
 }
 
 .media-player-state-text {
@@ -316,16 +266,16 @@ const unjoinSpeaker = async (targetEntityId: string) => {
   line-height: 1.25rem;
   font-weight: 500;
   text-transform: capitalize;
-  color: rgb(148 163 184);
+  color: var(--warm-gray);
 }
 
 .media-player-group-panel {
   position: relative;
-  z-index: 10;
+  z-index: 1;
   margin-top: 0.875rem;
   display: grid;
   gap: 0.5rem;
-  border-top: 1px solid rgb(51 65 85 / 0.7);
+  border-top: 1px solid var(--divider);
   padding-top: 0.75rem;
 }
 
@@ -333,7 +283,8 @@ const unjoinSpeaker = async (targetEntityId: string) => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 0.75rem;
+  gap: 0.5rem;
+  flex-wrap: wrap;
 }
 
 .media-player-group-speaker-meta {
@@ -349,14 +300,14 @@ const unjoinSpeaker = async (targetEntityId: string) => {
   white-space: nowrap;
   font-size: 0.8125rem;
   line-height: 1.125rem;
-  color: rgb(226 232 240);
+  color: var(--cream);
 }
 
 .media-player-group-speaker-volume {
   font-size: 0.75rem;
   line-height: 1rem;
   font-weight: 700;
-  color: rgb(148 163 184);
+  color: var(--warm-gray);
 }
 
 .media-player-group-controls {
@@ -367,10 +318,12 @@ const unjoinSpeaker = async (targetEntityId: string) => {
 
 .media-player-group-btn,
 .media-player-group-unjoin-btn {
-  border: 1px solid rgb(51 65 85);
+  border: 1px solid var(--border);
   border-radius: 0.45rem;
-  background-color: rgb(30 41 59);
-  color: rgb(241 245 249);
+  background-color: var(--caviar);
+  color: var(--cream);
+  min-width: 2.75rem;
+  min-height: 2.75rem;
   padding: 0.2rem 0.5rem;
   font-size: 0.75rem;
   line-height: 1rem;
@@ -380,7 +333,7 @@ const unjoinSpeaker = async (targetEntityId: string) => {
 
 .media-player-group-btn:hover,
 .media-player-group-unjoin-btn:hover {
-  background-color: rgb(51 65 85);
+  background-color: var(--divider);
 }
 
 .media-player-group-btn:disabled {
@@ -389,6 +342,6 @@ const unjoinSpeaker = async (targetEntityId: string) => {
 }
 
 .media-player-group-unjoin-btn {
-  border-color: rgb(100 116 139);
+  border-color: var(--warm-gray);
 }
 </style>

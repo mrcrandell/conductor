@@ -2,7 +2,11 @@
 import { computed } from 'vue'
 import type { HassEntity } from 'home-assistant-js-websocket'
 import { callService } from 'home-assistant-js-websocket'
-import { useHAConnection } from '@/services/haService'
+import MediaArtwork from './MediaArtwork.vue'
+import MediaPlayback from './MediaPlayback.vue'
+import { useHomeAssistant } from '@/services/haContext'
+
+const { connect } = useHomeAssistant()
 
 const props = defineProps<{
   beam?: HassEntity // Sonos Beam (media_player.living_room)
@@ -14,21 +18,21 @@ const displayRoomName = computed(() => {
   return props.roomName || 'Room'
 })
 
-// State detection
-const isTvActive = computed(() => {
-  const atvPlaying = props.atv?.state === 'playing'
-  const beamPlaying = props.beam?.state === 'playing'
-  return atvPlaying || beamPlaying
+const activePlayer = computed(() => {
+  const players = [props.atv, props.beam]
+  return (
+    players.find((player) => player?.state === 'playing') ??
+    players.find((player) => player?.state === 'buffering') ??
+    players.find((player) => player?.state === 'paused') ??
+    players.find((player) => player && !['off', 'unknown', 'unavailable'].includes(player.state))
+  )
 })
 
+const isTvActive = computed(() => activePlayer.value?.state === 'playing')
 const activeSource = computed(() => {
-  if (props.atv?.state === 'playing' || props.atv?.state === 'paused') {
-    return 'apple_tv'
-  }
-  if (props.beam?.state === 'playing') {
-    return 'sonos'
-  }
-  return 'idle'
+  const player = activePlayer.value
+  if (!player || !['playing', 'paused', 'buffering'].includes(player.state)) return 'idle'
+  return player.entity_id === props.atv?.entity_id ? 'apple_tv' : 'sonos'
 })
 
 // Dynamic labels
@@ -52,20 +56,13 @@ const mediaSubtitle = computed(() => {
   return 'Idle'
 })
 
-const artworkUrl = computed(() => {
-  const baseUrl = import.meta.env.VITE_HA_URL || 'http://chaos.local:8123'
-
-  if (activeSource.value === 'apple_tv' && props.atv?.attributes.entity_picture) {
-    return `${baseUrl}${props.atv.attributes.entity_picture}`
-  }
-  if (activeSource.value === 'sonos' && props.beam?.attributes.entity_picture) {
-    return `${baseUrl}${props.beam.attributes.entity_picture}`
-  }
-  return null
-})
+const volumeAvailable = computed(
+  () =>
+    props.beam?.state !== 'unavailable' && typeof props.beam?.attributes.volume_level === 'number',
+)
 
 const currentVolume = computed(() => {
-  if (!props.beam) return 0
+  if (!props.beam || !volumeAvailable.value) return 0
   return Math.round((props.beam.attributes.volume_level || 0) * 100)
 })
 
@@ -73,10 +70,10 @@ const currentVolume = computed(() => {
 
 // Sends a direct raw decimal (0.0 to 1.0) back to the Sonos Beam
 const adjustVolume = async (direction: 'up' | 'down') => {
-  if (!props.beam) return
+  if (!props.beam || !volumeAvailable.value) return
 
   try {
-    const connection = await useHAConnection()
+    const connection = await connect()
     const step = 0.05 // Adjust volume by 5% increments
     const currentLevel = props.beam.attributes.volume_level || 0
 
@@ -98,28 +95,18 @@ const adjustVolume = async (direction: 'up' | 'down') => {
 
 <template>
   <div class="unified-tv-card" :class="{ 'is-active': isTvActive }">
-    <!-- Background blurred album/movie art wrapper -->
-    <div
-      v-if="artworkUrl && isTvActive"
-      class="card-backdrop-blur"
-      :style="{ backgroundImage: `url(${artworkUrl})` }"
-    ></div>
-
     <div class="card-content">
       <div class="media-meta-group">
-        <!-- Unified Media Thumbnail -->
-        <div class="artwork-container">
-          <img v-if="artworkUrl" :src="artworkUrl" alt="Media Art" class="artwork-img" />
-          <span v-else class="media-placeholder-icon">
-            {{ activeSource === 'apple_tv' ? '📺' : '🎵' }}
-          </span>
-        </div>
+        <MediaArtwork
+          :picture="activePlayer?.attributes.entity_picture"
+          :video="activeSource !== 'sonos'"
+        />
 
         <!-- Metadata Text -->
         <div class="meta-details">
           <div class="meta-header">
             <span class="room-label">{{ displayRoomName }}</span>
-            <span v-if="isTvActive" class="source-badge" :class="activeSource">
+            <span v-if="activeSource !== 'idle'" class="source-badge" :class="activeSource">
               {{ activeSource === 'apple_tv' ? 'TV' : 'Music' }}
             </span>
           </div>
@@ -133,8 +120,10 @@ const adjustVolume = async (direction: 'up' | 'down') => {
         </div>
       </div>
 
+      <MediaPlayback v-if="activePlayer" :key="activePlayer.entity_id" :entity="activePlayer" />
+
       <!-- Unified Audio Controller Block -->
-      <div v-if="beam" class="audio-controls-panel">
+      <div v-if="volumeAvailable" class="audio-controls-panel">
         <div class="volume-status">
           <span class="speaker-icon">🔊</span>
           <span class="volume-percentage">{{ currentVolume }}%</span>
@@ -161,11 +150,11 @@ const adjustVolume = async (direction: 'up' | 'down') => {
 .unified-tv-card {
   position: relative;
   overflow: hidden;
-  border-radius: 1rem;
-  border: 1px solid rgb(30 41 59);
-  background-color: rgb(15 23 42);
+  border-radius: 0.5rem;
+  border: 1px solid var(--border);
+  background: linear-gradient(150deg, var(--caviar), var(--panel));
   padding: 1rem;
-  color: rgb(255 255 255);
+  color: var(--cream);
   box-shadow:
     0 4px 6px -1px rgb(0 0 0 / 0.1),
     0 2px 4px -2px rgb(0 0 0 / 0.1);
@@ -173,57 +162,21 @@ const adjustVolume = async (direction: 'up' | 'down') => {
 }
 
 .unified-tv-card.is-active {
-  transform: scale(1.01);
   box-shadow:
-    0 0 0 2px rgb(99 102 241),
+    0 0 0 2px var(--sage),
     0 4px 6px -1px rgb(0 0 0 / 0.1),
     0 2px 4px -2px rgb(0 0 0 / 0.1);
 }
 
-.card-backdrop-blur {
-  pointer-events: none;
-  position: absolute;
-  inset: 0;
-  transform: scale(1.1);
-  background-size: cover;
-  background-position: center;
-  opacity: 0.2;
-  filter: blur(12px);
-}
-
 .card-content {
   position: relative;
-  z-index: 10;
+  z-index: 1;
 }
 
 .media-meta-group {
   display: flex;
   align-items: center;
   gap: 1rem;
-}
-
-.artwork-container {
-  display: flex;
-  height: 4rem;
-  width: 4rem;
-  flex-shrink: 0;
-  align-items: center;
-  justify-content: center;
-  overflow: hidden;
-  border-radius: 0.5rem;
-  border: 1px solid rgb(51 65 85);
-  background-color: rgb(30 41 59);
-}
-
-.artwork-img {
-  height: 100%;
-  width: 100%;
-  object-fit: cover;
-}
-
-.media-placeholder-icon {
-  font-size: 1.25rem;
-  line-height: 1.75rem;
 }
 
 .meta-details {
@@ -242,37 +195,33 @@ const adjustVolume = async (direction: 'up' | 'down') => {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 0.875rem;
-  line-height: 1.25rem;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: rgb(148 163 184);
+  font: 700 1.375rem/1.1 var(--heading-font);
+  color: var(--cream);
 }
 
 .source-badge {
   display: inline-flex;
   align-items: center;
   border-radius: 9999px;
-  border: 1px solid rgb(51 65 85);
-  background-color: rgb(30 41 59);
+  border: 1px solid var(--border);
+  background-color: var(--caviar);
   padding: 0.125rem 0.5rem;
   font-size: 0.75rem;
   line-height: 1rem;
   font-weight: 600;
-  color: rgb(203 213 225);
+  color: var(--warm-gray);
 }
 
 .source-badge.apple_tv {
-  border-color: rgb(30 64 175);
-  background-color: rgb(30 58 138 / 0.35);
-  color: rgb(191 219 254);
+  border-color: var(--border);
+  background-color: var(--panel);
+  color: var(--cream);
 }
 
 .source-badge.sonos {
-  border-color: rgb(20 83 45);
-  background-color: rgb(20 83 45 / 0.35);
-  color: rgb(187 247 208);
+  border-color: var(--sage);
+  background-color: var(--ink);
+  color: var(--sage);
 }
 
 .track-title {
@@ -283,7 +232,7 @@ const adjustVolume = async (direction: 'up' | 'down') => {
   font-size: 1rem;
   line-height: 1.5rem;
   font-weight: 700;
-  color: rgb(255 255 255);
+  color: var(--cream);
 }
 
 .track-subtitle {
@@ -292,7 +241,7 @@ const adjustVolume = async (direction: 'up' | 'down') => {
   white-space: nowrap;
   font-size: 0.875rem;
   line-height: 1.25rem;
-  color: rgb(203 213 225);
+  color: var(--warm-gray);
 }
 
 .audio-controls-panel {
@@ -301,7 +250,7 @@ const adjustVolume = async (direction: 'up' | 'down') => {
   align-items: center;
   justify-content: space-between;
   gap: 0.75rem;
-  border-top: 1px solid rgb(51 65 85 / 0.8);
+  border-top: 1px solid var(--divider);
   padding-top: 0.75rem;
 }
 
@@ -309,7 +258,7 @@ const adjustVolume = async (direction: 'up' | 'down') => {
   display: inline-flex;
   align-items: center;
   gap: 0.375rem;
-  color: rgb(148 163 184);
+  color: var(--warm-gray);
 }
 
 .speaker-icon {
@@ -329,10 +278,12 @@ const adjustVolume = async (direction: 'up' | 'down') => {
 }
 
 .btn-vol {
-  border: 1px solid rgb(51 65 85);
+  border: 1px solid var(--border);
   border-radius: 0.5rem;
-  background-color: rgb(30 41 59);
-  color: rgb(241 245 249);
+  background-color: var(--caviar);
+  color: var(--cream);
+  min-width: 2.75rem;
+  min-height: 2.75rem;
   padding: 0.35rem 0.65rem;
   font-size: 0.75rem;
   line-height: 1rem;
@@ -344,7 +295,7 @@ const adjustVolume = async (direction: 'up' | 'down') => {
 }
 
 .btn-vol:hover {
-  background-color: rgb(51 65 85);
+  background-color: var(--divider);
 }
 
 .btn-vol:active {
@@ -352,15 +303,15 @@ const adjustVolume = async (direction: 'up' | 'down') => {
 }
 
 .btn-vol-down {
-  border-color: rgb(100 116 139);
+  border-color: var(--warm-gray);
 }
 
 .btn-vol-up {
-  border-color: rgb(79 70 229);
-  background-color: rgb(67 56 202 / 0.2);
+  border-color: var(--brass);
+  background-color: var(--caviar);
 }
 
 .btn-vol-up:hover {
-  background-color: rgb(67 56 202 / 0.35);
+  background-color: var(--caviar);
 }
 </style>

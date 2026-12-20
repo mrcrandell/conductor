@@ -5,7 +5,7 @@ import {
 } from 'home-assistant-js-websocket'
 
 // Note: Values must be prefixed with VITE_ to be exposed to Vite client code.
-const HA_URL = import.meta.env.VITE_HA_URL || 'http://chaos.local:8123'
+export const HA_URL = import.meta.env.VITE_HA_URL || 'http://chaos.local:8123'
 const HA_TOKEN = import.meta.env.VITE_HA_TOKEN
 
 // Keep a cached instance of the connection so we don't spam multiple websockets

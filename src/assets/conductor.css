@@ -1,0 +1,67 @@
+.conductor-theme {
+  --caviar: #313031;
+  --canvas: #131314;
+  --panel: #242425;
+  --border: #858280;
+  --divider: #656364;
+  --cream: #f5f1e8;
+  --warm-gray: #d0cdca;
+  --sage: #b9ccb0;
+  --ink: #1c241b;
+  --brass: #c9aa72;
+  --heading-font: 'Conductor Abhaya Libre', Georgia, serif;
+
+  background: radial-gradient(ellipse at 50% 0, var(--caviar), transparent 34rem), var(--canvas);
+  color: var(--cream);
+  font:
+    400 1rem/1.5 'Conductor Aileron',
+    system-ui,
+    sans-serif;
+  padding: clamp(0.875rem, 4vw, 1.5rem);
+  min-height: 100dvh;
+}
+
+.conductor-theme *,
+.conductor-theme *::before,
+.conductor-theme *::after {
+  box-sizing: border-box;
+}
+
+.conductor-theme :where(h1, h2, h3, h4, p) {
+  margin: 0;
+}
+
+.conductor-theme :where(h1, h2, h3, h4) {
+  color: var(--cream);
+  font-family: var(--heading-font);
+  font-weight: 700;
+  line-height: 1.1;
+}
+
+.conductor-theme :where(button) {
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.conductor-theme :where(a, button):focus-visible {
+  outline: 2px solid var(--brass);
+  outline-offset: 3px;
+}
+
+.conductor-title {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  font-size: clamp(2.25rem, 6vw, 2.75rem);
+}
+
+.conductor-title::before {
+  content: '';
+  width: 0.75rem;
+  height: 0.75rem;
+  flex: none;
+  transform: rotate(45deg);
+  border: 1px solid var(--brass);
+  box-shadow: inset 0 0 0 2px var(--canvas);
+  background: var(--brass);
+}

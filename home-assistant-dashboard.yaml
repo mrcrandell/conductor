@@ -1,0 +1,6 @@
+views:
+  - title: Conductor
+    path: home
+    type: panel
+    cards:
+      - type: custom:conductor-card
